@@ -64,8 +64,6 @@ SEED = 42
 random.seed(SEED)
 np.random.seed(SEED)
 
-# Python installé depuis python.org sur macOS ne référence pas toujours le trousseau
-# système. On fournit à urllib/Keras un bundle CA explicite sans désactiver SSL.
 os.environ["SSL_CERT_FILE"] = certifi.where()
 os.environ["REQUESTS_CA_BUNDLE"] = certifi.where()
 
@@ -180,7 +178,7 @@ class EpochTimer(keras.callbacks.Callback):
 def callbacks_for(run_dir, checkpoint_name, patience, append):
     run_dir.mkdir(parents=True, exist_ok=True)
     return [
-        EpochTimer(),  # Doit précéder CSVLogger pour que la durée soit journalisée.
+        EpochTimer(),
         keras.callbacks.ModelCheckpoint(
             run_dir / checkpoint_name, monitor="val_loss", save_best_only=True
         ),
@@ -309,8 +307,6 @@ def load_evaluation_model(path):
     try:
         return keras.models.load_model(path, compile=False)
     except TypeError as error:
-        # Keras 3.15 ajoute ces champs à VarianceScaling ; Keras 3.12 (Metal)
-        # ne sait pas les désérialiser. Les poids restent compatibles.
         if "input_axes" not in str(error) and "output_axes" not in str(error):
             raise
         print(f"Chargement rétrocompatible de {path}")
@@ -651,6 +647,29 @@ notebooks["01_cnn_from_scratch.ipynb"] = notebook([
     print(params)
     '''),
     md('''
+    ### Schéma de l'architecture
+
+    Le schéma est dessiné à partir de `model` lui-même (formes de sortie, nombre de paramètres, attribut
+    `trainable` de chaque couche) : il reste juste si l'architecture change.
+
+    - Chaque **volume orange** est la sortie d'un bloc convolutif. Sa hauteur suit la résolution (de 224 à
+      14 pixels), son épaisseur le nombre de filtres (de 32 à 256). L'image rétrécit en gagnant en
+      profondeur : le réseau échange la précision de position contre des descripteurs plus riches.
+    - Les **cadres en pointillés** sont des opérations sans poids : rien n'y est appris.
+    - La **flèche rouge** suit la rétropropagation. Le réseau part de poids aléatoires : l'erreur remonte
+      jusqu'au bloc 1 et **tous** les poids sont ajustés. C'est la différence essentielle avec le notebook 02,
+      où la plus grande partie du réseau est gelée.
+    '''),
+    code('''
+    import sys
+
+    # Les fonctions de dessin vivent à côté des notebooks, dans architecture_diagrams.py.
+    sys.path.insert(0, str(ROOT / "notebooks" / "image_classification"))
+    from architecture_diagrams import draw_cnn_architecture
+
+    draw_cnn_architecture(model)
+    '''),
+    md('''
     ## Entraînement
 
     - Adam avec un taux d'apprentissage de 1e-3, classique pour un réseau initialisé aléatoirement.
@@ -776,6 +795,31 @@ notebooks["02_transfer_learning_efficientnet.ipynb"] = notebook([
     print(params_frozen)
     '''),
     md('''
+    ### Schéma : ce qui est gelé à l'étape 1
+
+    Chaque **bande verticale** du backbone représente une de ses 237 couches, regroupées par étage (stem,
+    blocs 1 à 7, top). La couleur est lue sur le modèle, couche par couche :
+
+    - **bleu** : couche à poids, gelée ; ses poids ImageNet ne changent pas ;
+    - **gris** : couche sans poids (activation, addition, pooling…), il n'y a rien à geler ni à apprendre ;
+    - **orange** : poids appris pendant l'entraînement ; à cette étape, seule la couche `Dense` de la tête.
+
+    Geler une couche ne la désactive pas : chaque image traverse tout le backbone (propagation avant). Seule
+    la mise à jour des poids s'arrête à la tête, comme le montre la flèche rouge. `snapshot_frozen` conserve
+    cet état pour le comparer à celui de l'étape 2.
+    '''),
+    code('''
+    import sys
+
+    # Les fonctions de dessin vivent à côté des notebooks, dans architecture_diagrams.py.
+    sys.path.insert(0, str(ROOT / "notebooks" / "image_classification"))
+    from architecture_diagrams import draw_transfer_steps, draw_unfrozen_zoom, snapshot_backbone
+
+    # Le taux d'apprentissage affiché est lu dans l'optimiseur compilé.
+    snapshot_frozen = snapshot_backbone(model, backbone, "Étape 1 — feature extraction")
+    draw_transfer_steps(snapshot_frozen)
+    '''),
+    md('''
     ## Étape 1 — Feature extraction (backbone gelé)
 
     Seule la tête apprend (environ 35 000 paramètres). Elle est initialisée aléatoirement : si le backbone était
@@ -827,6 +871,30 @@ notebooks["02_transfer_learning_efficientnet.ipynb"] = notebook([
     print(", ".join(unfrozen))
     params_finetune = count_params(model)
     print(params_finetune)
+    '''),
+    md('''
+    ### Schéma : ce qui change à l'étape 2
+
+    Les deux étapes côte à côte. Le fine-tuning ne touche qu'une **petite zone à la fin du backbone**
+    (en orange), la plus spécialisée ; les étages précédents restent bleus. La flèche rouge remonte
+    désormais jusqu'à cette zone. Ces dernières couches sont peu nombreuses mais très larges (jusqu'à
+    1 280 canaux) : la part des paramètres entraînables passe ainsi de 0,8 % à 37 %.
+
+    Le zoom détaille la fenêtre `backbone.layers[-30:]` et explique l'écart entre les « 30 dernières
+    couches » et les 23 couches listées plus haut :
+
+    - les 7 **BatchNorm** de la fenêtre (bleu foncé) restent gelées volontairement : 30 − 7 = 23 couches
+      marquées `trainable` ;
+    - parmi ces 23, seules **10 ont des poids** ; les 13 autres (activations, additions, reshape…) n'ont
+      rien à apprendre ;
+    - la fenêtre compte des **couches**, pas des blocs : elle commence au milieu du sous-bloc `block6d`,
+      dont la première convolution (`block6d_expand_conv`) reste gelée.
+    '''),
+    code('''
+    # unfrozen_last=30 reprend le count passé à unfreeze_last_layers, pour repérer les BatchNorm de la fenêtre.
+    snapshot_finetune = snapshot_backbone(model, backbone, "Étape 2 — fine-tuning", unfrozen_last=30)
+    draw_transfer_steps(snapshot_frozen, snapshot_finetune)
+    draw_unfrozen_zoom(snapshot_finetune)
     '''),
     code('''
     start_epoch = len(history_frozen.history["loss"])
