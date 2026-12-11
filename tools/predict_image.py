@@ -1,8 +1,13 @@
 """Affiche les 3 catégories Rakuten les plus probables pour une image.
 
 Usage : python tools/predict_image.py best_model.keras image.jpg
+
+Si un fichier labels.csv (colonnes image, prdtypecode) se trouve à côté du script et contient
+l'image, le script affiche aussi la vraie catégorie et indique si elle figure dans le top 3.
 """
+import csv
 import sys
+from pathlib import Path
 
 import numpy as np
 import tensorflow as tf
@@ -51,6 +56,28 @@ image = tf.cast(image, tf.float32)[None, ...]
 probabilities = model.predict(image, verbose=0)[0]
 top3 = np.argsort(probabilities)[::-1][:3]
 
+# Vraie catégorie de l'image, si elle est connue.
+true_code = None
+labels_path = Path(__file__).with_name("labels.csv")
+if labels_path.exists():
+    with open(labels_path, encoding="utf-8") as handle:
+        labels = {row["image"]: int(row["prdtypecode"]) for row in csv.DictReader(handle)}
+    true_code = labels.get(Path(image_path).name)
+
+if true_code is not None:
+    true_name = dict(CATEGORIES)[true_code]
+    print(f"Vraie catégorie : {true_name} ({true_code})\n")
+
 for rank, index in enumerate(top3, start=1):
     code, name = CATEGORIES[index]
-    print(f"{rank}. {name} ({code}) : {probabilities[index]:.1%}")
+    mark = "  <- vraie catégorie" if code == true_code else ""
+    print(f"{rank}. {name} ({code}) : {probabilities[index]:.1%}{mark}")
+
+if true_code is not None:
+    top3_codes = [CATEGORIES[index][0] for index in top3]
+    if top3_codes[0] == true_code:
+        print("\nRésultat : bonne réponse.")
+    elif true_code in top3_codes:
+        print(f"\nRésultat : erreur, mais la vraie catégorie est n°{top3_codes.index(true_code) + 1} du top 3.")
+    else:
+        print("\nRésultat : erreur, la vraie catégorie n'est pas dans le top 3.")

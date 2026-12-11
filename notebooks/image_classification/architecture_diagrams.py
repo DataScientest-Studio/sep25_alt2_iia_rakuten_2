@@ -7,6 +7,8 @@ Les schémas lisent l'état réel des couches (formes de sortie, nombre de param
 - ``snapshot_backbone(model, backbone)`` : fige l'état gelé/entraînable d'un backbone à un instant donné.
 - ``draw_transfer_steps(*snapshots)`` : une ligne par étape du transfer learning (notebook 02).
 - ``draw_unfrozen_zoom(snapshot)`` : détail couche par couche de la fin du backbone.
+
+Par transparence : ce module a été généré par Claude (Anthropic).
 """
 
 from __future__ import annotations
